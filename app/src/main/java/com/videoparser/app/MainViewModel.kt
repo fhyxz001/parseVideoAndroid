@@ -18,11 +18,9 @@ import kotlinx.coroutines.launch
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var videoUrl by mutableStateOf("")
-    var downloadQuality by mutableStateOf(DownloadQualityPreference.QUALITY_FIRST)
     var isParsing by mutableStateOf(false)
     var parseData by mutableStateOf<VideoData?>(null)
     var isDownloading by mutableStateOf(false)
-    var downloadPhase by mutableStateOf(DownloadPhase.DOWNLOADING)
     var downloadPercent by mutableIntStateOf(0)
     var downloadedBytes by mutableLongStateOf(0L)
     var downloadTotalBytes by mutableLongStateOf(0L)
@@ -76,7 +74,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         serverUrl = SettingsStore.getServer(getApplication())
-        downloadQuality = SettingsStore.getDownloadQuality(getApplication())
     }
 
     fun openServerSettings() {
@@ -125,17 +122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             when (val result = VideoApi.parse(url, serverUrl)) {
                 is ParseResult.Success -> {
-                    val parsed = result.data
-                    val selectedUrl = selectVideoVariantUrl(
-                        variants = parsed.variants,
-                        preference = downloadQuality,
-                        fallbackUrl = parsed.videoUrl
-                    )
-                    val data = if (selectedUrl.isNotBlank()) {
-                        parsed.copy(videoUrl = selectedUrl)
-                    } else {
-                        parsed
-                    }
+                    val data = result.data
                     parseData = data
                     toast("解析成功")
                     fetchVideoFileSize(data.videoUrl)
@@ -172,87 +159,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             toast("没有可下载的视频")
             return
         }
-        val useCompression = downloadQuality == DownloadQualityPreference.SIZE_FIRST &&
-            shouldTranscodeForSizePriority(data.variants, data.videoUrl)
         isDownloading = true
-        downloadPhase = DownloadPhase.DOWNLOADING
         downloadPercent = 0
         downloadedBytes = 0L
         downloadTotalBytes = 0L
         viewModelScope.launch {
             try {
-                val application = getApplication<Application>()
                 val title = data.title.ifBlank { "video" }
-                val url = data.videoUrl.trim()
-                if (useCompression) {
-                    val outcome = VideoDownloader.downloadCompressed(
-                        application,
-                        url,
-                        title,
-                        ::onDownloadProgress
-                    )
-                    toast(
-                        when {
-                            !outcome.success -> "下载失败"
-                            outcome.compressed -> "已压缩并保存到相册"
-                            outcome.fallbackToOriginal -> "压缩失败，已保存原视频"
-                            outcome.skipReason == CompressionSkipReason.HDR_VIDEO -> "检测到 HDR 视频，已保存原视频"
-                            outcome.skipReason == CompressionSkipReason.ALREADY_SMALL -> "原视频已足够小，已保存原视频"
-                            outcome.skipReason == CompressionSkipReason.LOW_STORAGE -> "缓存空间不足，已保存原视频"
-                            outcome.skipReason == CompressionSkipReason.NO_SIZE_REDUCTION -> "压缩后未变小，已保存原视频"
-                            outcome.skipReason == CompressionSkipReason.METADATA_UNAVAILABLE -> "无法读取视频参数，已保存原视频"
-                            else -> "下载完成"
+                val ok = VideoDownloader.download(
+                    getApplication(),
+                    data.videoUrl.trim(),
+                    title
+                ) { progress ->
+                    viewModelScope.launch {
+                        if (!isDownloading) return@launch
+                        downloadPercent = progress.percent
+                        downloadedBytes = progress.downloadedBytes
+                        downloadTotalBytes = if (progress.totalBytes > 0) {
+                            progress.totalBytes
+                        } else {
+                            videoFileSize
                         }
-                    )
-                } else {
-                    val ok = VideoDownloader.download(
-                        application,
-                        url,
-                        title,
-                        ::onDownloadProgress
-                    )
-                    toast(if (ok) "下载完成" else "下载失败")
+                    }
                 }
+                toast(if (ok) "下载完成" else "下载失败")
             } finally {
                 isDownloading = false
             }
         }
-    }
-
-    private fun onDownloadProgress(progress: DownloadProgress) {
-        viewModelScope.launch {
-            if (!isDownloading) return@launch
-            downloadPhase = progress.phase
-            downloadPercent = progress.percent
-            downloadedBytes = progress.downloadedBytes
-            downloadTotalBytes = when {
-                progress.totalBytes > 0L -> progress.totalBytes
-                progress.phase == DownloadPhase.DOWNLOADING -> videoFileSize
-                else -> 0L
-            }
-        }
-    }
-
-    fun updateDownloadQuality(preference: DownloadQualityPreference) {
-        if (downloadQuality == preference) return
-        // 下载/剪辑进行中时保持当前地址不变，避免任务使用到一半切换清晰度。
-        if (isDownloading || isClipping) return
-        downloadQuality = preference
-        SettingsStore.setDownloadQuality(getApplication(), preference)
-
-        val data = parseData ?: return
-        val selectedUrl = selectVideoVariantUrl(
-            variants = data.variants,
-            preference = preference,
-            fallbackUrl = data.videoUrl
-        )
-        if (selectedUrl.isBlank() || selectedUrl == data.videoUrl.trim()) return
-
-        parseData = data.copy(videoUrl = selectedUrl)
-        videoFileSize = 0L
-        resetClipState()
-        fetchVideoFileSize(selectedUrl)
-        ensureClipProbe()
     }
 
     private fun fetchVideoFileSize(url: String) {

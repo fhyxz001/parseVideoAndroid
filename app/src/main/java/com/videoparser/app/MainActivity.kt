@@ -198,15 +198,6 @@ fun VideoParserScreen(vm: MainViewModel) {
 
             Spacer(Modifier.height(12.dp))
 
-            // 首页下载清晰度偏好
-            DownloadQualityCard(
-                preference = vm.downloadQuality,
-                enabled = !vm.isParsing && !vm.isDownloading && !vm.isClipping,
-                onPreferenceChange = vm::updateDownloadQuality
-            )
-
-            Spacer(Modifier.height(12.dp))
-
             // Button row
             ButtonRow(
                 isParsing = vm.isParsing,
@@ -222,7 +213,6 @@ fun VideoParserScreen(vm: MainViewModel) {
                 ResultSection(
                     data = data,
                     isDownloading = vm.isDownloading,
-                    downloadPhase = vm.downloadPhase,
                     downloadPercent = vm.downloadPercent,
                     downloadedBytes = vm.downloadedBytes,
                     downloadTotalBytes = vm.downloadTotalBytes,
@@ -466,60 +456,7 @@ fun ButtonRow(
     }
 }
 
-/* ══════════════════════ Download Quality Preference ═══════════════════════ */
-
-@Composable
-private fun DownloadQualityCard(
-    preference: DownloadQualityPreference,
-    enabled: Boolean,
-    onPreferenceChange: (DownloadQualityPreference) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = cardMaxWidth())
-            .clip(RoundedCornerShape(20.dp))
-            .background(iOSCardBg)
-            .border(1.dp, iOSSeparator, RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .alpha(if (enabled) 1f else 0.55f)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "下载清晰度",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = iOSLabel
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (preference == DownloadQualityPreference.QUALITY_FIRST) {
-                    "优先更高分辨率与码率"
-                } else {
-                    "优先更小直链，单一直链时本地压缩到 720P"
-                },
-                fontSize = 11.sp,
-                color = iOSSecondary,
-                textAlign = TextAlign.End
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        SegmentedControl(
-            options = DownloadQualityPreference.entries,
-            selected = preference,
-            label = {
-                if (it == DownloadQualityPreference.QUALITY_FIRST) "画质优先" else "体积优先"
-            },
-            onSelected = onPreferenceChange,
-            enabled = enabled
-        )
-    }
-}
-
-/** 通用分段选择控件，用于首页清晰度偏好与快速截取确定方式。 */
+/** 通用分段选择控件，用于快速截取确定方式。 */
 @Composable
 private fun <T> SegmentedControl(
     options: List<T>,
@@ -579,7 +516,6 @@ private fun <T> SegmentedControl(
 fun ResultSection(
     data: VideoData,
     isDownloading: Boolean,
-    downloadPhase: DownloadPhase,
     downloadPercent: Int,
     downloadedBytes: Long,
     downloadTotalBytes: Long,
@@ -640,8 +576,7 @@ fun ResultSection(
                     percent = downloadPercent,
                     downloadedBytes = downloadedBytes,
                     totalBytes = downloadTotalBytes,
-                    knownFileSize = videoFileSize,
-                    phase = downloadPhase
+                    knownFileSize = videoFileSize
                 )
             }
         }
@@ -824,20 +759,14 @@ fun ProgressSection(
     percent: Int,
     downloadedBytes: Long,
     totalBytes: Long,
-    knownFileSize: Long,
-    phase: DownloadPhase = DownloadPhase.DOWNLOADING
+    knownFileSize: Long
 ) {
     val actualTotal = if (totalBytes > 0) totalBytes else knownFileSize
     val hasTotal = actualTotal > 0
-    val displayPercent = when {
-        percent >= 0 -> percent
-        hasTotal -> (downloadedBytes * 100 / actualTotal).toInt().coerceIn(0, 100)
-        else -> -1
-    }
-    val title = when (phase) {
-        DownloadPhase.DOWNLOADING -> "正在下载视频..."
-        DownloadPhase.COMPRESSING -> "正在压缩视频..."
-        DownloadPhase.SAVING -> "正在保存到相册..."
+    val displayPercent = if (hasTotal) {
+        if (percent >= 0) percent else (downloadedBytes * 100 / actualTotal).toInt().coerceIn(0, 100)
+    } else {
+        -1
     }
 
     GlassCard {
@@ -848,7 +777,7 @@ fun ProgressSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    title,
+                    "正在下载视频...",
                     color = iOSLabel,
                     fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
@@ -862,15 +791,7 @@ fun ProgressSection(
                 )
             }
 
-            if (phase == DownloadPhase.COMPRESSING) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "转为 720P · H.264，耗时取决于视频长度与手机性能",
-                    color = iOSSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            } else if (phase == DownloadPhase.DOWNLOADING && (downloadedBytes > 0 || hasTotal)) {
+            if (downloadedBytes > 0 || hasTotal) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (hasTotal) {
