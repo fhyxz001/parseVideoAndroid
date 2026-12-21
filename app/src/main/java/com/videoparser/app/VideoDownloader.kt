@@ -30,10 +30,19 @@ data class DownloadProgress(
     val phase: DownloadPhase = DownloadPhase.DOWNLOADING
 )
 
+enum class CompressionSkipReason {
+    METADATA_UNAVAILABLE,
+    LOW_STORAGE,
+    HDR_VIDEO,
+    ALREADY_SMALL,
+    NO_SIZE_REDUCTION
+}
+
 data class CompressedDownloadOutcome(
     val success: Boolean,
     val compressed: Boolean = false,
-    val fallbackToOriginal: Boolean = false
+    val fallbackToOriginal: Boolean = false,
+    val skipReason: CompressionSkipReason? = null
 )
 
 object VideoDownloader {
@@ -144,9 +153,25 @@ object VideoDownloader {
             val enoughSpace = runCatching {
                 context.cacheDir.usableSpace >= sourceFile.length()
             }.getOrDefault(true)
-            if (info == null || !enoughSpace || !shouldCompressVideo(sourceFile.length(), info)) {
+            if (info == null) {
                 val saved = saveLocalFileToGallery(context, sourceFile, fileName, onProgress)
-                return@withContext CompressedDownloadOutcome(success = saved)
+                return@withContext CompressedDownloadOutcome(
+                    success = saved,
+                    skipReason = CompressionSkipReason.METADATA_UNAVAILABLE
+                )
+            }
+            val skipReason = when {
+                !enoughSpace -> CompressionSkipReason.LOW_STORAGE
+                info.isHdr -> CompressionSkipReason.HDR_VIDEO
+                !shouldCompressVideo(sourceFile.length(), info) -> CompressionSkipReason.ALREADY_SMALL
+                else -> null
+            }
+            if (skipReason != null) {
+                val saved = saveLocalFileToGallery(context, sourceFile, fileName, onProgress)
+                return@withContext CompressedDownloadOutcome(
+                    success = saved,
+                    skipReason = skipReason
+                )
             }
 
             onProgress(
@@ -182,7 +207,12 @@ object VideoDownloader {
             CompressedDownloadOutcome(
                 success = saved,
                 compressed = saved && useCompressed,
-                fallbackToOriginal = saved && !useCompressed && compressedFile == null
+                fallbackToOriginal = saved && !useCompressed && compressedFile == null,
+                skipReason = if (saved && !useCompressed && compressedFile != null) {
+                    CompressionSkipReason.NO_SIZE_REDUCTION
+                } else {
+                    null
+                }
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

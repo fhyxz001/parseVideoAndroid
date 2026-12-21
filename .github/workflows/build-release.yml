@@ -12,6 +12,10 @@ on:
       - main
       - master
 
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
 # actions/checkout@v4 等仍默认运行在已弃用的 Node.js 20 上，提前切换到 Node 24
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -75,6 +79,10 @@ jobs:
           VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           if [[ -n "$KEYSTORE_BASE64" ]]; then
+            if [[ -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+              echo "KEYSTORE_BASE64 已设置，但缺少 KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD" >&2
+              exit 1
+            fi
             echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/keystore.jks"
             export KEYSTORE_PATH="$RUNNER_TEMP/keystore.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -83,6 +91,9 @@ jobs:
             if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
               echo "tag 发布缺少 Keystore secrets" >&2
               exit 1
+            fi
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              echo "::warning::未配置 Keystore secrets（KEYSTORE_BASE64 等），已回退 debug 签名并跳过 GitHub Release 发布"
             fi
           fi
           gradle :app:assembleRelease
@@ -127,12 +138,18 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/')"
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if output=$(gh release view "$RELEASE_TAG" 2>&1); then
+            echo "Release $RELEASE_TAG 已存在，跳过自动发布"
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
+          elif echo "$output" | grep -qi "release not found"; then
+            echo "Release $RELEASE_TAG 不存在，准备创建"
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "检查 Release 失败: $output" >&2
+            exit 1
           fi
 
       - name: Create or update GitHub Release
@@ -153,7 +170,3 @@ jobs:
 
             - 仅发布 Release APK
             - 版本：v${{ needs.build.outputs.version_name }}
-
-            ## 变更内容
-
-            <!-- 以下由 GitHub 自动生成 -->

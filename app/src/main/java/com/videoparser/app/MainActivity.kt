@@ -499,7 +499,7 @@ private fun DownloadQualityCard(
                 if (preference == DownloadQualityPreference.QUALITY_FIRST) {
                     "优先更高分辨率与码率"
                 } else {
-                    "单一直链时本地压缩到 720P"
+                    "优先更小直链，单一直链时本地压缩到 720P"
                 },
                 fontSize = 11.sp,
                 color = iOSSecondary,

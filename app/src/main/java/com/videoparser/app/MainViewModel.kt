@@ -196,6 +196,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             !outcome.success -> "下载失败"
                             outcome.compressed -> "已压缩并保存到相册"
                             outcome.fallbackToOriginal -> "压缩失败，已保存原视频"
+                            outcome.skipReason == CompressionSkipReason.HDR_VIDEO -> "检测到 HDR 视频，已保存原视频"
+                            outcome.skipReason == CompressionSkipReason.ALREADY_SMALL -> "原视频已足够小，已保存原视频"
+                            outcome.skipReason == CompressionSkipReason.LOW_STORAGE -> "缓存空间不足，已保存原视频"
+                            outcome.skipReason == CompressionSkipReason.NO_SIZE_REDUCTION -> "压缩后未变小，已保存原视频"
+                            outcome.skipReason == CompressionSkipReason.METADATA_UNAVAILABLE -> "无法读取视频参数，已保存原视频"
                             else -> "下载完成"
                         }
                     )
@@ -215,13 +220,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onDownloadProgress(progress: DownloadProgress) {
-        downloadPhase = progress.phase
-        downloadPercent = progress.percent
-        downloadedBytes = progress.downloadedBytes
-        downloadTotalBytes = when {
-            progress.totalBytes > 0L -> progress.totalBytes
-            progress.phase == DownloadPhase.DOWNLOADING -> videoFileSize
-            else -> 0L
+        viewModelScope.launch {
+            if (!isDownloading) return@launch
+            downloadPhase = progress.phase
+            downloadPercent = progress.percent
+            downloadedBytes = progress.downloadedBytes
+            downloadTotalBytes = when {
+                progress.totalBytes > 0L -> progress.totalBytes
+                progress.phase == DownloadPhase.DOWNLOADING -> videoFileSize
+                else -> 0L
+            }
         }
     }
 

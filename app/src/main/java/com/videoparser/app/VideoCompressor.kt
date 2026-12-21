@@ -157,7 +157,10 @@ object VideoCompressor {
 
                 continuation.invokeOnCancellation {
                     mainHandler.removeCallbacks(progressRunnable)
-                    mainHandler.post { runCatching { transformer.cancel() } }
+                    mainHandler.post {
+                        runCatching { transformer.cancel() }
+                        runCatching { output.delete() }
+                    }
                 }
 
                 try {
