@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var videoUrl by mutableStateOf("")
+    var downloadQuality by mutableStateOf(DownloadQualityPreference.QUALITY_FIRST)
     var isParsing by mutableStateOf(false)
     var parseData by mutableStateOf<VideoData?>(null)
     var isDownloading by mutableStateOf(false)
@@ -35,6 +36,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // 剪辑
     var showClipPage by mutableStateOf(false)
+    var clipRangeMode by mutableStateOf(ClipRangeMode.DURATION)
     var clipProbing by mutableStateOf(false)
     var clipDurationMs by mutableLongStateOf(0L)
     var clipStartMs by mutableLongStateOf(0L)
@@ -73,6 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         serverUrl = SettingsStore.getServer(getApplication())
+        downloadQuality = SettingsStore.getDownloadQuality(getApplication())
     }
 
     fun openServerSettings() {
@@ -121,9 +124,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             when (val result = VideoApi.parse(url, serverUrl)) {
                 is ParseResult.Success -> {
-                    parseData = result.data
+                    val parsed = result.data
+                    val selectedUrl = selectVideoVariantUrl(
+                        variants = parsed.variants,
+                        preference = downloadQuality,
+                        fallbackUrl = parsed.videoUrl
+                    )
+                    val data = if (selectedUrl.isNotBlank()) {
+                        parsed.copy(videoUrl = selectedUrl)
+                    } else {
+                        parsed
+                    }
+                    parseData = data
                     toast("解析成功")
-                    fetchVideoFileSize(result.data.videoUrl)
+                    fetchVideoFileSize(data.videoUrl)
                     ensureClipProbe() // 提前探测时长，供卡片展示与剪辑功能
                 }
                 is ParseResult.Error -> toast(result.message)
@@ -179,6 +193,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isDownloading = false
             toast(if (ok) "下载完成" else "下载失败")
         }
+    }
+
+    fun updateDownloadQuality(preference: DownloadQualityPreference) {
+        if (downloadQuality == preference) return
+        // 下载/剪辑进行中时保持当前地址不变，避免任务使用到一半切换清晰度。
+        if (isDownloading || isClipping) return
+        downloadQuality = preference
+        SettingsStore.setDownloadQuality(getApplication(), preference)
+
+        val data = parseData ?: return
+        val selectedUrl = selectVideoVariantUrl(
+            variants = data.variants,
+            preference = preference,
+            fallbackUrl = data.videoUrl
+        )
+        if (selectedUrl.isBlank() || selectedUrl == data.videoUrl.trim()) return
+
+        parseData = data.copy(videoUrl = selectedUrl)
+        videoFileSize = 0L
+        resetClipState()
+        fetchVideoFileSize(selectedUrl)
+        ensureClipProbe()
     }
 
     private fun fetchVideoFileSize(url: String) {
@@ -251,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun resetClipState() {
         clipProbe = null
         clipProbeKey = null
+        clipRangeMode = ClipRangeMode.DURATION
         clipProbing = false
         clipDurationMs = 0L
         clipStartMs = 0L
@@ -313,8 +350,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectClipRangeMode(mode: ClipRangeMode) {
+        clipRangeMode = mode
+    }
+
     /**
-     * 调整截取时长（时/分/秒输入）：保持开始时间不变，结束时间联动。
+     * 调整截取时长（分/秒输入）：保持开始时间不变，结束时间联动。
      * 超出视频末尾时截到末尾，实际时长随之缩短；输入为空时时长为 0。
      */
     fun setClipDurationKeepingStart(durationMs: Long) {
@@ -326,8 +367,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clipEndMs = (clipStartMs + durationMs).coerceAtMost(clipDurationMs)
     }
 
+    /** 调整结束时间：结束时间不能早于开始时间，也不能超过视频末尾。 */
+    fun setClipEnd(posMs: Long) {
+        if (clipDurationMs <= 0) return
+        val start = clipStartMs.coerceIn(0L, clipDurationMs)
+        clipEndMs = posMs.coerceIn(start, clipDurationMs)
+    }
+
     /**
-     * 调整开始时间（时/分/秒输入）：保持当前截取时长，结束时间联动。
+     * 调整开始时间（分/秒时长模式）：保持当前截取时长，结束时间联动。
      * 剩余长度不足当前时长时，结束时间贴到视频末尾，实际时长随之缩短。
      */
     fun setClipStartKeepingDuration(posMs: Long) {
@@ -342,9 +390,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clipEndMs = (s + span).coerceAtMost(clipDurationMs)
     }
 
-    /** 当前实际截取时长（秒） */
-    val clipSelectedSeconds: Double
-        get() = (clipEndMs - clipStartMs).coerceAtLeast(0L) / 1000.0
+    /**
+     * 调整开始时间（结束时间模式）：保持结束时间不变，开始时间不能晚于结束时间。
+     * 尚未设置结束时间时，输入非零开始时间会自动把结束时间落到视频末尾。
+     */
+    fun setClipStartKeepingEnd(posMs: Long) {
+        if (clipDurationMs <= 0) return
+        val maxStart = if (clipEndMs > 0L) clipEndMs.coerceAtMost(clipDurationMs) else clipDurationMs
+        val s = posMs.coerceIn(0L, maxStart)
+        clipStartMs = s
+        if (clipEndMs <= 0L && s > 0L) {
+            clipEndMs = clipDurationMs
+        }
+    }
 
     fun startClipDownload() {
         if (isClipping) return
@@ -417,4 +475,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val MIN_CLIP_SPAN_MS = 1000L
     }
+}
+
+/** 快速截取的两种确定方式：输入截取时长，或输入结束时间。 */
+enum class ClipRangeMode {
+    DURATION,
+    END_TIME
 }

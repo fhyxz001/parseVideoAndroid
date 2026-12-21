@@ -54,7 +54,6 @@ import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.flow.collectLatest
 import java.util.Locale
-import kotlin.math.roundToLong
 
 class MainActivity : ComponentActivity() {
 
@@ -195,6 +194,15 @@ fun VideoParserScreen(vm: MainViewModel) {
             InputCard(
                 videoUrl = vm.videoUrl,
                 onUrlChanged = vm::onUrlChanged
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            // 首页下载清晰度偏好
+            DownloadQualityCard(
+                preference = vm.downloadQuality,
+                enabled = !vm.isParsing && !vm.isDownloading && !vm.isClipping,
+                onPreferenceChange = vm::updateDownloadQuality
             )
 
             Spacer(Modifier.height(12.dp))
@@ -454,6 +462,113 @@ fun ButtonRow(
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.25.sp
         )
+    }
+}
+
+/* ══════════════════════ Download Quality Preference ═══════════════════════ */
+
+@Composable
+private fun DownloadQualityCard(
+    preference: DownloadQualityPreference,
+    enabled: Boolean,
+    onPreferenceChange: (DownloadQualityPreference) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = cardMaxWidth())
+            .clip(RoundedCornerShape(20.dp))
+            .background(iOSCardBg)
+            .border(1.dp, iOSSeparator, RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .alpha(if (enabled) 1f else 0.55f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "下载清晰度",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = iOSLabel
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (preference == DownloadQualityPreference.QUALITY_FIRST) {
+                    "优先更高分辨率与码率"
+                } else {
+                    "优先更小文件，节省流量"
+                },
+                fontSize = 11.sp,
+                color = iOSSecondary,
+                textAlign = TextAlign.End
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        SegmentedControl(
+            options = DownloadQualityPreference.entries,
+            selected = preference,
+            label = {
+                if (it == DownloadQualityPreference.QUALITY_FIRST) "画质优先" else "体积优先"
+            },
+            onSelected = onPreferenceChange,
+            enabled = enabled
+        )
+    }
+}
+
+/** 通用分段选择控件，用于首页清晰度偏好与快速截取确定方式。 */
+@Composable
+private fun <T> SegmentedControl(
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelected: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    height: Dp = 38.dp
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(iOSBgBase)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(height)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) iOSCardBg else Color.Transparent)
+                    .then(
+                        if (isSelected) {
+                            Modifier.border(0.8.dp, iOSSeparator, RoundedCornerShape(10.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = null,
+                        indication = null
+                    ) {
+                        if (!isSelected) onSelected(option)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label(option),
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) iOSBlue else iOSSecondary
+                )
+            }
+        }
     }
 }
 
@@ -1027,7 +1142,7 @@ fun ClipPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        "选好起点与时长，一键剪出片段",
+                        "设置起点，按结束时间或截取时长裁剪",
                         fontSize = 12.sp,
                         color = iOSSecondary
                     )
@@ -1107,7 +1222,7 @@ private fun ClipUnavailableView() {
 
 @Composable
 private fun ClipEditor(vm: MainViewModel) {
-    // ── 快速截取设置：开始时间（时/分/秒）+ 快捷时长 + 片段信息 ──
+    // ── 快速截取设置：开始时间 + 确定方式 Tab + 片段信息 ──
     ClipQuickSettings(vm)
     Spacer(Modifier.height(14.dp))
     Text(
@@ -1121,10 +1236,14 @@ private fun ClipEditor(vm: MainViewModel) {
 
 /**
  * 快速截取设置区（核心操作区）：
- * 开始时间与截取时长均为 时 / 分 / 秒 三个输入框（默认留空）+ 片段信息。
+ * 开始时间（时/分/秒）+ 确定方式 Tab（截取时长 / 结束时间）+ 片段信息。
+ * 截取时长只提供 分 / 秒 输入；结束时间按 时 / 分 / 秒 输入。
  */
 @Composable
 private fun ClipQuickSettings(vm: MainViewModel) {
+    val endTimeMode = vm.clipRangeMode == ClipRangeMode.END_TIME
+    val selectedMs = (vm.clipEndMs - vm.clipStartMs).coerceAtLeast(0L)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1147,30 +1266,90 @@ private fun ClipQuickSettings(vm: MainViewModel) {
         }
         Spacer(Modifier.height(10.dp))
 
-        // 时 / 分 / 秒 三个输入框，默认留空，输入即联动结束时间
         ClipTimeFields(
             valueMs = vm.clipStartMs,
-            onValueChanged = vm::setClipStartKeepingDuration,
+            onValueChanged = if (endTimeMode) {
+                vm::setClipStartKeepingEnd
+            } else {
+                vm::setClipStartKeepingDuration
+            },
             hint = { entered ->
-                if (entered != vm.clipStartMs) {
-                    "超出视频范围，将从 ${formatClipTime(vm.clipStartMs)} 开始截取"
-                } else null
+                when {
+                    entered == vm.clipStartMs -> null
+                    entered > vm.clipDurationMs ->
+                        "超出视频时长，开始时间已调整为 ${formatClipTime(vm.clipStartMs)}"
+                    endTimeMode && entered > vm.clipEndMs ->
+                        "开始时间需早于结束时间，已调整为 ${formatClipTime(vm.clipStartMs)}"
+                    !endTimeMode && entered > vm.clipStartMs ->
+                        "为保留截取时长，开始时间已调整为 ${formatClipTime(vm.clipStartMs)}"
+                    else -> "开始时间已调整为 ${formatClipTime(vm.clipStartMs)}"
+                }
             }
         )
         Spacer(Modifier.height(16.dp))
 
-        Text("截取时长", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = iOSSecondary)
-        Spacer(Modifier.height(9.dp))
-        ClipTimeFields(
-            valueMs = (vm.clipEndMs - vm.clipStartMs).coerceAtLeast(0L),
-            onValueChanged = vm::setClipDurationKeepingStart,
-            hint = { entered ->
-                val actualMs = (vm.clipEndMs - vm.clipStartMs).coerceAtLeast(0L)
-                if (entered != actualMs) {
-                    "超出视频剩余时长，实际截取 ${formatClipTime(actualMs)}"
-                } else null
-            }
+        Text("确定方式", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = iOSSecondary)
+        Spacer(Modifier.height(8.dp))
+        SegmentedControl(
+            options = listOf(ClipRangeMode.DURATION, ClipRangeMode.END_TIME),
+            selected = vm.clipRangeMode,
+            label = { if (it == ClipRangeMode.DURATION) "截取时长" else "结束时间" },
+            onSelected = vm::selectClipRangeMode,
+            height = 40.dp
         )
+        Spacer(Modifier.height(16.dp))
+
+        // 切换 Tab 时重建输入框，按当前片段范围回填对应字段。
+        key(vm.clipRangeMode) {
+            when (vm.clipRangeMode) {
+                ClipRangeMode.DURATION -> {
+                    Text(
+                        "截取时长",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = iOSSecondary
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    ClipTimeFields(
+                        valueMs = selectedMs,
+                        onValueChanged = vm::setClipDurationKeepingStart,
+                        showHours = false,
+                        minutesMaxValue = 9999,
+                        minutesMaxDigits = 4,
+                        hint = { entered ->
+                            val actualMs = (vm.clipEndMs - vm.clipStartMs).coerceAtLeast(0L)
+                            if (entered != actualMs) {
+                                "超出视频剩余时长，实际截取 ${formatClipDuration(actualMs)}"
+                            } else null
+                        }
+                    )
+                }
+
+                ClipRangeMode.END_TIME -> {
+                    Text(
+                        "结束时间",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = iOSSecondary
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    ClipTimeFields(
+                        valueMs = vm.clipEndMs,
+                        onValueChanged = vm::setClipEnd,
+                        hint = { entered ->
+                            when {
+                                entered == vm.clipEndMs -> null
+                                entered > vm.clipDurationMs ->
+                                    "超出视频时长，结束时间已调整为 ${formatClipTime(vm.clipEndMs)}"
+                                entered < vm.clipStartMs ->
+                                    "结束时间需晚于开始时间，已调整为 ${formatClipTime(vm.clipEndMs)}"
+                                else -> "结束时间已调整为 ${formatClipTime(vm.clipEndMs)}"
+                            }
+                        }
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
 
         Box(Modifier.fillMaxWidth().height(1.dp).background(iOSSeparator))
@@ -1199,7 +1378,7 @@ private fun ClipQuickSettings(vm: MainViewModel) {
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    "共 ${formatSecondsShort(vm.clipSelectedSeconds)}",
+                    "共 ${formatClipDuration(selectedMs)}",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = iOSBlue
@@ -1210,14 +1389,17 @@ private fun ClipQuickSettings(vm: MainViewModel) {
 }
 
 /**
- * 时 / 分 / 秒 三个独立输入框，默认留空（占位 0）。
- * 输入时实时回调；失去焦点后回填实际生效的时间（超出范围会自动收敛）。
+ * 时间输入框组：默认 时 / 分 / 秒；showHours=false 时只显示 分 / 秒。
+ * 默认留空（占位 0），输入时实时回调；失去焦点后回填实际生效的时间。
  */
 @Composable
 private fun ClipTimeFields(
     valueMs: Long,
     onValueChanged: (Long) -> Unit,
-    hint: (enteredMs: Long) -> String? = { null }
+    hint: (enteredMs: Long) -> String? = { null },
+    showHours: Boolean = true,
+    minutesMaxValue: Int = 59,
+    minutesMaxDigits: Int = 2
 ) {
     var hoursText by remember { mutableStateOf("") }
     var minutesText by remember { mutableStateOf("") }
@@ -1228,7 +1410,7 @@ private fun ClipTimeFields(
     val anyFocused = hoursFocused || minutesFocused || secondsFocused
 
     fun enteredMs(): Long {
-        val h = hoursText.toLongOrNull() ?: 0L
+        val h = if (showHours) hoursText.toLongOrNull() ?: 0L else 0L
         val m = minutesText.toLongOrNull() ?: 0L
         val s = secondsText.toLongOrNull() ?: 0L
         return (h * 3600L + m * 60L + s) * 1000L
@@ -1238,8 +1420,8 @@ private fun ClipTimeFields(
         onValueChanged(enteredMs())
     }
 
-    // 外部时间变化（首次探测/重置/超范围收敛）且当前没有输入焦点时，回填到输入框
-    LaunchedEffect(valueMs, anyFocused) {
+    // 外部时间变化（首次探测/重置/切换 Tab/超范围收敛）且当前没有输入焦点时，回填到输入框
+    LaunchedEffect(valueMs, anyFocused, showHours) {
         if (!anyFocused) {
             val totalSec = valueMs.coerceAtLeast(0L) / 1000
             if (totalSec == 0L) {
@@ -1247,8 +1429,12 @@ private fun ClipTimeFields(
                 minutesText = ""
                 secondsText = ""
             } else {
-                hoursText = (totalSec / 3600).toString()
-                minutesText = ((totalSec % 3600) / 60).toString()
+                hoursText = if (showHours) (totalSec / 3600).toString() else ""
+                minutesText = if (showHours) {
+                    ((totalSec % 3600) / 60).toString()
+                } else {
+                    (totalSec / 60).toString()
+                }
                 secondsText = (totalSec % 60).toString()
             }
         }
@@ -1258,17 +1444,19 @@ private fun ClipTimeFields(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ClipTimeField(
-            value = hoursText,
-            placeholder = "0",
-            unit = "时",
-            modifier = Modifier.weight(1f),
-            onFocusChanged = { hoursFocused = it },
-            onValueChange = { raw ->
-                hoursText = normalizeTimePart(raw, maxValue = 99, maxDigits = 2)
-                applyEntered()
-            }
-        )
+        if (showHours) {
+            ClipTimeField(
+                value = hoursText,
+                placeholder = "0",
+                unit = "时",
+                modifier = Modifier.weight(1f),
+                onFocusChanged = { hoursFocused = it },
+                onValueChange = { raw ->
+                    hoursText = normalizeTimePart(raw, maxValue = 99, maxDigits = 2)
+                    applyEntered()
+                }
+            )
+        }
         ClipTimeField(
             value = minutesText,
             placeholder = "0",
@@ -1276,7 +1464,11 @@ private fun ClipTimeFields(
             modifier = Modifier.weight(1f),
             onFocusChanged = { minutesFocused = it },
             onValueChange = { raw ->
-                minutesText = normalizeTimePart(raw, maxValue = 59, maxDigits = 2)
+                minutesText = normalizeTimePart(
+                    raw,
+                    maxValue = minutesMaxValue,
+                    maxDigits = minutesMaxDigits
+                )
                 applyEntered()
             }
         )
@@ -1515,7 +1707,7 @@ private fun ClipBottomBar(vm: MainViewModel) {
                             .padding(horizontal = 10.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            formatSecondsShort(vm.clipSelectedSeconds),
+                            formatClipDuration((vm.clipEndMs - vm.clipStartMs).coerceAtLeast(0L)),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = iOSGreen
@@ -1574,13 +1766,15 @@ private fun openClipResult(context: Context, fileName: String) {
     runCatching { context.startActivity(intent) }
 }
 
-/** 时长展示：整秒省略小数（10 秒 / 7.5 秒） */
-private fun formatSecondsShort(seconds: Double): String {
-    val rounded = (seconds * 10).roundToLong() / 10.0
-    return if (kotlin.math.abs(rounded - rounded.toLong()) < 0.05) {
-        "${rounded.toLong()} 秒"
+/** 截取时长展示：只使用 分 / 秒（例如 20 秒、1 分 05 秒、90 分 00 秒） */
+private fun formatClipDuration(ms: Long): String {
+    val totalSec = ms.coerceAtLeast(0L) / 1000
+    val minutes = totalSec / 60
+    val seconds = totalSec % 60
+    return if (minutes > 0) {
+        String.format(Locale.US, "%d 分 %02d 秒", minutes, seconds)
     } else {
-        String.format(Locale.US, "%.1f 秒", rounded)
+        "$seconds 秒"
     }
 }
 
