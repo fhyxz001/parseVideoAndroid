@@ -43,6 +43,22 @@ fun selectVideoVariantUrl(
     return selected.first().url.trim()
 }
 
+/**
+ * 体积优先时是否还需要本地转码：
+ * 若解析服务已经提供了比画质优先更小的直链，则直接下载该直链，不再转码。
+ */
+fun shouldTranscodeForSizePriority(
+    variants: List<VideoVariant>,
+    selectedUrl: String
+): Boolean {
+    val bestQualityUrl = selectVideoVariantUrl(
+        variants = variants,
+        preference = DownloadQualityPreference.QUALITY_FIRST,
+        fallbackUrl = selectedUrl
+    )
+    return bestQualityUrl.isBlank() || bestQualityUrl.trim() == selectedUrl.trim()
+}
+
 private fun selectSmallest(candidates: List<VideoVariant>): List<VideoVariant> {
     if (candidates.all { it.sizeBytes > 0L }) return candidates.sortedBy { it.sizeBytes }
     if (candidates.all { it.bitrate > 0L }) return candidates.sortedBy { it.bitrate }

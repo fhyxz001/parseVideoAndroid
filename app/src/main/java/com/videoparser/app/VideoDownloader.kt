@@ -17,10 +17,23 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicLong
 
+enum class DownloadPhase {
+    DOWNLOADING,
+    COMPRESSING,
+    SAVING
+}
+
 data class DownloadProgress(
     val percent: Int,
     val downloadedBytes: Long,
-    val totalBytes: Long
+    val totalBytes: Long,
+    val phase: DownloadPhase = DownloadPhase.DOWNLOADING
+)
+
+data class CompressedDownloadOutcome(
+    val success: Boolean,
+    val compressed: Boolean = false,
+    val fallbackToOriginal: Boolean = false
 )
 
 object VideoDownloader {
@@ -91,6 +104,137 @@ object VideoDownloader {
         } catch (e: Exception) {
             false
         }
+    }
+
+    /**
+     * 体积优先下载：先下载原视频到缓存，再按需本地压缩后保存到相册。
+     * 原视频已经较小、HDR 视频、缓存空间不足或转码失败时保留原视频。
+     */
+    suspend fun downloadCompressed(
+        context: Context,
+        videoUrl: String,
+        title: String,
+        onProgress: (DownloadProgress) -> Unit
+    ): CompressedDownloadOutcome = withContext(Dispatchers.IO) {
+        val fileName = title.replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "video" } + ".mp4"
+        val stamp = System.currentTimeMillis()
+        val sourceFile = File(context.cacheDir, "compress_src_$stamp.mp4")
+        val outputFile = File(context.cacheDir, "compress_out_$stamp.mp4")
+        try {
+            val downloaded = downloadWholeToFile(videoUrl, sourceFile) { downloaded, total ->
+                val percent = if (total > 0L) {
+                    (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                } else {
+                    -1
+                }
+                onProgress(
+                    DownloadProgress(
+                        percent = percent,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        phase = DownloadPhase.DOWNLOADING
+                    )
+                )
+            }
+            if (!downloaded || !sourceFile.exists() || sourceFile.length() <= 0L) {
+                return@withContext CompressedDownloadOutcome(success = false)
+            }
+
+            val info = VideoCompressor.readSourceInfo(sourceFile)
+            val enoughSpace = runCatching {
+                context.cacheDir.usableSpace >= sourceFile.length()
+            }.getOrDefault(true)
+            if (info == null || !enoughSpace || !shouldCompressVideo(sourceFile.length(), info)) {
+                val saved = saveLocalFileToGallery(context, sourceFile, fileName, onProgress)
+                return@withContext CompressedDownloadOutcome(success = saved)
+            }
+
+            onProgress(
+                DownloadProgress(
+                    percent = 0,
+                    downloadedBytes = 0L,
+                    totalBytes = 0L,
+                    phase = DownloadPhase.COMPRESSING
+                )
+            )
+            val compressed = VideoCompressor.compress(
+                context = context.applicationContext,
+                input = sourceFile,
+                output = outputFile,
+                info = info
+            ) { percent ->
+                onProgress(
+                    DownloadProgress(
+                        percent = percent,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        phase = DownloadPhase.COMPRESSING
+                    )
+                )
+            }
+
+            val compressedFile = outputFile.takeIf {
+                compressed && it.exists() && it.length() > 0L
+            }
+            val useCompressed = compressedFile != null && compressedFile.length() < sourceFile.length()
+            val finalFile = if (useCompressed) compressedFile!! else sourceFile
+            val saved = saveLocalFileToGallery(context, finalFile, fileName, onProgress)
+            CompressedDownloadOutcome(
+                success = saved,
+                compressed = saved && useCompressed,
+                fallbackToOriginal = saved && !useCompressed && compressedFile == null
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CompressedDownloadOutcome(success = false)
+        } finally {
+            sourceFile.delete()
+            outputFile.delete()
+        }
+    }
+
+    /** 将缓存文件复制到相册，并上报保存阶段进度。 */
+    private suspend fun saveLocalFileToGallery(
+        context: Context,
+        file: File,
+        fileName: String,
+        onProgress: (DownloadProgress) -> Unit
+    ): Boolean {
+        val total = file.length().coerceAtLeast(1L)
+        val caller = kotlin.coroutines.coroutineContext
+        val saved = saveVideoToGallery(context, fileName) { output ->
+            file.inputStream().use { input ->
+                val buf = ByteArray(128 * 1024)
+                var copied = 0L
+                while (true) {
+                    caller.ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    output.write(buf, 0, n)
+                    copied += n
+                    onProgress(
+                        DownloadProgress(
+                            percent = (copied * 100 / total).toInt().coerceIn(0, 100),
+                            downloadedBytes = 0L,
+                            totalBytes = 0L,
+                            phase = DownloadPhase.SAVING
+                        )
+                    )
+                }
+            }
+        }
+        if (saved) {
+            onProgress(
+                DownloadProgress(
+                    percent = 100,
+                    downloadedBytes = 0L,
+                    totalBytes = 0L,
+                    phase = DownloadPhase.SAVING
+                )
+            )
+        }
+        return saved
     }
 
     /** 单连接流式下载并直写相册（原始实现，作为多线程路径的兜底） */

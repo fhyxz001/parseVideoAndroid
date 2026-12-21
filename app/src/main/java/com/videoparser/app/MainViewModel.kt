@@ -22,6 +22,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var isParsing by mutableStateOf(false)
     var parseData by mutableStateOf<VideoData?>(null)
     var isDownloading by mutableStateOf(false)
+    var downloadPhase by mutableStateOf(DownloadPhase.DOWNLOADING)
     var downloadPercent by mutableIntStateOf(0)
     var downloadedBytes by mutableLongStateOf(0L)
     var downloadTotalBytes by mutableLongStateOf(0L)
@@ -171,27 +172,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             toast("没有可下载的视频")
             return
         }
+        val useCompression = downloadQuality == DownloadQualityPreference.SIZE_FIRST &&
+            shouldTranscodeForSizePriority(data.variants, data.videoUrl)
         isDownloading = true
+        downloadPhase = DownloadPhase.DOWNLOADING
         downloadPercent = 0
         downloadedBytes = 0L
         downloadTotalBytes = 0L
         viewModelScope.launch {
-            val title = data.title.ifBlank { "video" }
-            val ok = VideoDownloader.download(
-                getApplication(),
-                data.videoUrl.trim(),
-                title
-            ) { progress ->
-                downloadPercent = progress.percent
-                downloadedBytes = progress.downloadedBytes
-                downloadTotalBytes = if (progress.totalBytes > 0) {
-                    progress.totalBytes
+            try {
+                val application = getApplication<Application>()
+                val title = data.title.ifBlank { "video" }
+                val url = data.videoUrl.trim()
+                if (useCompression) {
+                    val outcome = VideoDownloader.downloadCompressed(
+                        application,
+                        url,
+                        title,
+                        ::onDownloadProgress
+                    )
+                    toast(
+                        when {
+                            !outcome.success -> "下载失败"
+                            outcome.compressed -> "已压缩并保存到相册"
+                            outcome.fallbackToOriginal -> "压缩失败，已保存原视频"
+                            else -> "下载完成"
+                        }
+                    )
                 } else {
-                    videoFileSize
+                    val ok = VideoDownloader.download(
+                        application,
+                        url,
+                        title,
+                        ::onDownloadProgress
+                    )
+                    toast(if (ok) "下载完成" else "下载失败")
                 }
+            } finally {
+                isDownloading = false
             }
-            isDownloading = false
-            toast(if (ok) "下载完成" else "下载失败")
+        }
+    }
+
+    private fun onDownloadProgress(progress: DownloadProgress) {
+        downloadPhase = progress.phase
+        downloadPercent = progress.percent
+        downloadedBytes = progress.downloadedBytes
+        downloadTotalBytes = when {
+            progress.totalBytes > 0L -> progress.totalBytes
+            progress.phase == DownloadPhase.DOWNLOADING -> videoFileSize
+            else -> 0L
         }
     }
 

@@ -64,6 +64,30 @@ class VideoQualityTest {
     }
 
     @Test
+    fun transcodeOnlyWhenSizeFirstHasNoSmallerVariant() {
+        val variants = listOf(
+            VideoVariant(url = "https://cdn.example/hd.mp4", width = 1920, height = 1080, sizeBytes = 50_000_000),
+            VideoVariant(url = "https://cdn.example/sd.mp4", width = 1280, height = 720, sizeBytes = 12_000_000)
+        )
+
+        assertEquals(
+            false,
+            shouldTranscodeForSizePriority(variants, "https://cdn.example/sd.mp4")
+        )
+        assertEquals(
+            true,
+            shouldTranscodeForSizePriority(variants, "https://cdn.example/hd.mp4")
+        )
+        assertEquals(
+            true,
+            shouldTranscodeForSizePriority(
+                listOf(VideoVariant(url = "https://cdn.example/only.mp4")),
+                "https://cdn.example/only.mp4"
+            )
+        )
+    }
+
+    @Test
     fun singleVariantAndFallbackStillWork() {
         val single = listOf(VideoVariant(url = "https://cdn.example/only.mp4"))
         assertEquals(

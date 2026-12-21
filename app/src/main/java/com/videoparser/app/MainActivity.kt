@@ -222,6 +222,7 @@ fun VideoParserScreen(vm: MainViewModel) {
                 ResultSection(
                     data = data,
                     isDownloading = vm.isDownloading,
+                    downloadPhase = vm.downloadPhase,
                     downloadPercent = vm.downloadPercent,
                     downloadedBytes = vm.downloadedBytes,
                     downloadTotalBytes = vm.downloadTotalBytes,
@@ -498,7 +499,7 @@ private fun DownloadQualityCard(
                 if (preference == DownloadQualityPreference.QUALITY_FIRST) {
                     "优先更高分辨率与码率"
                 } else {
-                    "优先更小文件，节省流量"
+                    "单一直链时本地压缩到 720P"
                 },
                 fontSize = 11.sp,
                 color = iOSSecondary,
@@ -578,6 +579,7 @@ private fun <T> SegmentedControl(
 fun ResultSection(
     data: VideoData,
     isDownloading: Boolean,
+    downloadPhase: DownloadPhase,
     downloadPercent: Int,
     downloadedBytes: Long,
     downloadTotalBytes: Long,
@@ -638,7 +640,8 @@ fun ResultSection(
                     percent = downloadPercent,
                     downloadedBytes = downloadedBytes,
                     totalBytes = downloadTotalBytes,
-                    knownFileSize = videoFileSize
+                    knownFileSize = videoFileSize,
+                    phase = downloadPhase
                 )
             }
         }
@@ -821,14 +824,20 @@ fun ProgressSection(
     percent: Int,
     downloadedBytes: Long,
     totalBytes: Long,
-    knownFileSize: Long
+    knownFileSize: Long,
+    phase: DownloadPhase = DownloadPhase.DOWNLOADING
 ) {
     val actualTotal = if (totalBytes > 0) totalBytes else knownFileSize
     val hasTotal = actualTotal > 0
-    val displayPercent = if (hasTotal) {
-        if (percent >= 0) percent else (downloadedBytes * 100 / actualTotal).toInt().coerceIn(0, 100)
-    } else {
-        -1
+    val displayPercent = when {
+        percent >= 0 -> percent
+        hasTotal -> (downloadedBytes * 100 / actualTotal).toInt().coerceIn(0, 100)
+        else -> -1
+    }
+    val title = when (phase) {
+        DownloadPhase.DOWNLOADING -> "正在下载视频..."
+        DownloadPhase.COMPRESSING -> "正在压缩视频..."
+        DownloadPhase.SAVING -> "正在保存到相册..."
     }
 
     GlassCard {
@@ -839,7 +848,7 @@ fun ProgressSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "正在下载视频...",
+                    title,
                     color = iOSLabel,
                     fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
@@ -853,7 +862,15 @@ fun ProgressSection(
                 )
             }
 
-            if (downloadedBytes > 0 || hasTotal) {
+            if (phase == DownloadPhase.COMPRESSING) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "转为 720P · H.264，耗时取决于视频长度与手机性能",
+                    color = iOSSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            } else if (phase == DownloadPhase.DOWNLOADING && (downloadedBytes > 0 || hasTotal)) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (hasTotal) {

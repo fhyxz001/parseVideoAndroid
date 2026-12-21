@@ -9,10 +9,10 @@
 | 粘贴并解析 | 读取剪贴板链接，一键解析视频信息 |
 | 视频信息展示 | 封面、标题、作者 |
 | 视频文件大小 / 时长 | 解析后自动获取，下载前即可查看 |
-| 下载清晰度偏好 | 首页可选择“画质优先”（默认）或“体积优先”，设置本地持久化 |
+| 下载清晰度偏好 | 首页可选“画质优先”（默认）或“体积优先”；单一直链时体积优先会本地转码压缩 |
 | 下载视频 | 保存到系统相册（DCIM），显示实时进度 |
 | **剪辑下载** | 输入开始时间与结束时间，或输入截取时长（分/秒），**只下载所选片段**（无损流复制，不转码） |
-| 下载进度 | 百分比 + 已下载/总大小 + 动画进度条 |
+| 下载进度 | 下载 / 压缩 / 保存三阶段进度，百分比 + 已下载/总大小 + 动画进度条 |
 | 下载封面 | 将封面图片保存到相册（Pictures） |
 | 复制标题 / 作者 | 点击标题或作者名一键复制 |
 | 自定义服务器 | 支持修改解析服务器地址，可恢复默认 |
@@ -37,11 +37,15 @@
 首页输入框下方可配置下载偏好，默认 **画质优先**：
 
 - **画质优先**：有多个清晰度候选时，优先选择分辨率、码率更高的版本
-- **体积优先**：优先选择文件更小、码率更低的版本
+- **体积优先**：优先选择文件更小、码率更低的直链；若解析服务只返回一条直链，下载后在本机转码为 720P 级别 H.264（视频约 1.5 Mbps）再保存
 
 偏好会持久化到本地。解析成功后切换偏好，会自动重新选择下载地址，并同步更新文件大小探测、剪辑探测与后续下载/剪辑使用的地址。
 
-> 说明：标准 `parse-video-py` 接口只返回单个 `video_url`，此时候选只有一个，两种偏好都会使用该地址。若解析服务扩展返回多个清晰度候选，应用会按偏好自动选择。支持 `video_variants` / `video_data` / `videos` / `video_list` / `qualities` / `variants` 等数组，候选字段支持 `url`（或 `video_url` / `play_url` / `download_url`）、`quality` / `label`、`width`、`height`、`bit_rate` / `bitrate`、`size` / `file_size`。
+> 说明：解析服务返回多个清晰度候选时，体积优先优先直接下载体积更小的直链，不再本地转码；只返回单个 `video_url` 时，体积优先会先下载原视频再本地压缩。以下情况会保留原视频：原视频已经小于预计压缩体积、HDR / 杜比视界视频、缓存空间不足，或转码失败。剪辑下载始终使用无损流复制，不受该偏好影响。
+>
+> 多清晰度候选支持 `video_variants` / `video_data` / `videos` / `video_list` / `qualities` / `variants` 等数组，候选字段支持 `url`（或 `video_url` / `play_url` / `download_url`）、`quality` / `label`、`width`、`height`、`bit_rate` / `bitrate`、`size` / `file_size`。
+
+体积优先本地压缩由 AndroidX Media3 Transformer 完成：优先使用系统硬件编解码，输出 H.264 + AAC 的 MP4；缩放目标为横屏 1280×720、竖屏 720×1280，不做放大。
 
 技术细节（面向开发者）：
 
@@ -85,14 +89,16 @@ app/src/main/java/com/videoparser/app/
 ├── MainViewModel.kt     # 状态管理：解析、下载、剪辑、复制事件
 ├── VideoApi.kt          # 网络层：解析接口、多清晰度候选提取、OkHttp 客户端
 ├── VideoQuality.kt      # 下载清晰度偏好与多候选选择逻辑
-├── VideoDownloader.kt   # 下载器：视频/封面保存、进度与文件大小获取
+├── VideoDownloader.kt   # 下载器：视频/封面保存、体积优先压缩编排、进度与文件大小获取
+├── VideoCompressor.kt   # Media3 Transformer 本地转码与视频元数据 / HDR 检测
+├── VideoCompressionPolicy.kt # 体积优先压缩策略：目标清晰度、体积估算、是否转码（纯 Kotlin）
 ├── VideoClipper.kt      # 剪辑编排：moov 探测、Range 片段下载、降级剪切
 ├── Mp4Boxes.kt          # MP4 元数据解析（纯 Kotlin）：box 遍历、采样表、moov 定位
 ├── Mp4Clipper.kt        # 剪辑核心（纯 Kotlin）：时间规划、容器重建、box 写入
 └── SettingsStore.kt     # SharedPreferences：服务器地址与下载清晰度偏好持久化
 ```
 
-单元测试位于 `app/src/test/`，覆盖剪辑核心的解析/规划/重建数学正确性；本机装有 ffmpeg 时会额外做真实文件的 ffprobe + 全量解码端到端验证（无 ffmpeg 自动跳过）。
+单元测试位于 `app/src/test/`，覆盖剪辑核心的解析/规划/重建数学正确性、清晰度候选选择与体积优先压缩策略；本机装有 ffmpeg 时会额外做真实文件的 ffprobe + 全量解码端到端验证（无 ffmpeg 自动跳过）。
 
 ## 使用说明
 
@@ -186,14 +192,19 @@ gradle :app:assembleDebug
 
 ### CI 构建
 
-项目内置 GitHub Actions 工作流 `.github/workflows/build-release.yml`：
+项目内置 GitHub Actions 工作流 `.github/workflows/build-release.yml`，只构建和发布 Release APK：
 
-- **普通 push / PR**：构建 Release APK 并上传 artifact（CI 无 Keystore，自动回退 debug 签名，可直接安装）
-- **tag（v1.2.3）**：解码 Keystore，构建签名 Release APK，自动创建 GitHub Release
+- **普通 push / PR**：构建 Release APK 并上传 artifact（无 Keystore 时自动回退 debug 签名，可直接安装）
+- **push main/master（已配置 Keystore secrets）**：按 `app/build.gradle.kts` 的默认版本号发布；该版本首次出现时自动创建 GitHub Release，仅上传 Release APK
+- **tag（v1.2.3）**：解码 Keystore，按 tag 版本构建签名 Release APK，创建或更新对应 GitHub Release，仅上传 Release APK
+
+> 自动发布使用的仓库 Secrets：`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。未配置 Keystore 时，main / PR 只上传 debug 签名 artifact，不会自动发布 Release；tag 发布需要 Keystore。
 
 ## 已知限制
 
 - 普通下载暂不支持取消（剪辑下载已支持取消）
+- 体积优先压缩需要本地转码，耗时取决于视频长度与手机性能；HDR / 杜比视界视频会保留原文件
+- 体积优先压缩仅作用于普通下载，剪辑下载仍为无损流复制
 - 下载暂不支持后台 / 断点续传
 - 剪切点按关键帧对齐，起点可能有几秒偏差（无损流复制的固有特性）
 - 无下载历史记录
@@ -203,5 +214,5 @@ gradle :app:assembleDebug
 
 ## 版本
 
-- 当前默认版本：`1.0.2`（versionCode `102`）
+- 当前默认版本：`1.1.0`（versionCode `10100`）
 - tag 构建时由 CI 自动解析 `v1.2.3` → versionName `1.2.3`，versionCode `10203`
